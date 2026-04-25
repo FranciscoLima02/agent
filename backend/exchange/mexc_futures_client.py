@@ -176,6 +176,27 @@ class Candle:
     volume: float
 
 
+@dataclass
+class ContractSpec:
+    symbol: str
+    contract_size: float = 1.0
+    min_vol: float = 1.0
+    vol_unit: float = 1.0
+    price_scale: int = 4
+    amount_scale: int = 4
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "ContractSpec":
+        return cls(
+            symbol=str(d.get("symbol", "")),
+            contract_size=float(d.get("contractSize", 1.0) or 1.0),
+            min_vol=float(d.get("minVol", 1.0) or 1.0),
+            vol_unit=float(d.get("volUnit", 1.0) or 1.0),
+            price_scale=int(d.get("priceScale", 4) or 4),
+            amount_scale=int(d.get("amountScale", 4) or 4),
+        )
+
+
 # ─── MEXC Futures Client ──────────────────────────────────────────────────────
 
 class MexcFuturesClient:
@@ -191,6 +212,7 @@ class MexcFuturesClient:
         self._session: Optional[aiohttp.ClientSession] = None
         self._max_retries = 3
         self._retry_delay = 0.5
+        self._contract_specs: Dict[str, ContractSpec] = {}
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -281,12 +303,19 @@ class MexcFuturesClient:
         return Ticker.from_dict(ticker_data)
 
     async def get_contract_symbols(self, quote_coin: str = "USDT") -> List[str]:
+        specs = await self.get_contract_specs(quote_coin=quote_coin)
+        return list(specs.keys())
+
+    async def get_contract_specs(self, quote_coin: str = "USDT") -> Dict[str, ContractSpec]:
+        if self._contract_specs:
+            return self._contract_specs
+
         data = await self._request("GET", "/api/v1/contract/detail", signed=False)
         contracts = data.get("data", [])
         if not isinstance(contracts, list):
-            return []
+            return {}
 
-        symbols = []
+        specs: Dict[str, ContractSpec] = {}
         for contract in contracts:
             if not contract.get("apiAllowed", True):
                 continue
@@ -298,8 +327,14 @@ class MexcFuturesClient:
                 continue
             symbol = contract.get("symbol")
             if symbol:
-                symbols.append(str(symbol).upper())
-        return symbols
+                spec = ContractSpec.from_dict(contract)
+                specs[spec.symbol.upper()] = spec
+        self._contract_specs = specs
+        return specs
+
+    async def get_contract_spec(self, symbol: str) -> ContractSpec:
+        specs = await self.get_contract_specs()
+        return specs.get(symbol.upper(), ContractSpec(symbol=symbol.upper()))
 
     async def get_candles(self, symbol: str, interval: str = "Min1", limit: int = 200) -> List[Candle]:
         data = await self._request(
@@ -420,6 +455,17 @@ class PaperTradingClient(MexcFuturesClient):
         self._paper_positions: List[Position] = []
         self._order_counter = 1000
 
+    async def _paper_notional(self, symbol: str, price: float, vol: float) -> float:
+        spec = await self.get_contract_spec(symbol)
+        return price * vol * spec.contract_size
+
+    async def _normalize_order_vol(self, symbol: str, vol: float) -> float:
+        spec = await self.get_contract_spec(symbol)
+        unit = spec.vol_unit if spec.vol_unit > 0 else 1.0
+        normalized = max(spec.min_vol, vol)
+        normalized = round(normalized / unit) * unit
+        return max(spec.min_vol, normalized)
+
     async def get_balance(self, currency: str = "USDT") -> Balance:
         return self._paper_balance
 
@@ -431,6 +477,7 @@ class PaperTradingClient(MexcFuturesClient):
     async def place_order(self, request: PlaceOrderRequest) -> OrderResponse:
         self._order_counter += 1
         order_id = f"PAPER-{self._order_counter}"
+        request.vol = await self._normalize_order_vol(request.symbol, request.vol)
         logger.info(f"[PAPER] Place order: {request.symbol} side={request.side} vol={request.vol}")
 
         # Simulate position open
@@ -445,16 +492,23 @@ class PaperTradingClient(MexcFuturesClient):
                 closed = False
                 for p in list(self._paper_positions):
                     if p.symbol == request.symbol and p.side == 2:
-                        pnl = (p.avg_price - price) * p.vol
+                        spec = await self.get_contract_spec(request.symbol)
+                        pnl = (p.avg_price - price) * p.vol * spec.contract_size
                         self._paper_balance.equity += pnl
                         self._paper_balance.available += p.margin + pnl
                         self._paper_positions.remove(p)
                         closed = True
                         break
                 if closed:
-                    return OrderResponse(order_id=order_id, symbol=request.symbol, success=True)
+                    return OrderResponse(
+                        order_id=order_id,
+                        symbol=request.symbol,
+                        success=True,
+                        raw={"fillPrice": price, "closed": True},
+                    )
 
-                margin = price * request.vol / request.leverage
+                notional = await self._paper_notional(request.symbol, price, request.vol)
+                margin = notional / request.leverage
                 pos = Position(
                     position_id=order_id,
                     symbol=request.symbol,
@@ -473,14 +527,16 @@ class PaperTradingClient(MexcFuturesClient):
                 closed = False
                 for p in list(self._paper_positions):
                     if p.symbol == request.symbol and p.side == 1:
-                        pnl = (price - p.avg_price) * p.vol
+                        spec = await self.get_contract_spec(request.symbol)
+                        pnl = (price - p.avg_price) * p.vol * spec.contract_size
                         self._paper_balance.equity += pnl
                         self._paper_balance.available += pnl + p.margin
                         self._paper_positions.remove(p)
                         closed = True
                         break
                 if not closed:
-                    margin = price * request.vol / request.leverage
+                    notional = await self._paper_notional(request.symbol, price, request.vol)
+                    margin = notional / request.leverage
                     pos = Position(
                         position_id=order_id,
                         symbol=request.symbol,
@@ -494,8 +550,20 @@ class PaperTradingClient(MexcFuturesClient):
                     )
                     self._paper_positions.append(pos)
                     self._paper_balance.available = max(0.0, self._paper_balance.available - margin)
+                else:
+                    return OrderResponse(
+                        order_id=order_id,
+                        symbol=request.symbol,
+                        success=True,
+                        raw={"fillPrice": price, "closed": True},
+                    )
 
-        return OrderResponse(order_id=order_id, symbol=request.symbol, success=True)
+        return OrderResponse(
+            order_id=order_id,
+            symbol=request.symbol,
+            success=True,
+            raw={"fillPrice": price if request.order_type == OrderType.MARKET else request.price},
+        )
 
     async def cancel_order(self, order_id: str) -> bool:
         logger.info(f"[PAPER] Cancel order: {order_id}")

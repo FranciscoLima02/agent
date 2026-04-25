@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { Zap, ArrowUpRight, ArrowDownRight, Minus } from 'lucide-react';
-import { fmtDateTime, fmtPrice, pnlColor, confidenceColor } from '@/lib/utils';
+import { fmtAmount, fmtDateTime, fmtPrice, pnlColor, confidenceColor } from '@/lib/utils';
 
 export interface Trade {
   trade_id?: number;
@@ -10,7 +10,8 @@ export interface Trade {
   action: string;
   side?: string;
   symbol: string;
-  price: number;
+  price?: number;
+  entry_price?: number;
   size: number;
   tp_price: number;
   sl_price: number;
@@ -35,12 +36,6 @@ function ActionBadge({ action }: { action: string }) {
 }
 
 export default function LiveTradeFeed({ trades }: Props) {
-  const bottomRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [trades.length]);
-
   return (
     <div className="card flex flex-col h-full">
       <div className="flex items-center gap-2 mb-3">
@@ -60,7 +55,9 @@ export default function LiveTradeFeed({ trades }: Props) {
             Waiting for trades...
           </div>
         ) : (
-          [...trades].reverse().map((t, i) => (
+          trades.map((t, i) => {
+            const entryPrice = t.price ?? t.entry_price;
+            return (
             <div
               key={t.order_id ?? `${t.timestamp}-${i}`}
               className="rounded-lg p-3 animate-slide-in"
@@ -82,7 +79,7 @@ export default function LiveTradeFeed({ trades }: Props) {
               <div className="mt-2 grid grid-cols-3 gap-x-4 gap-y-1 text-[11px]">
                 <div>
                   <span className="text-[var(--text-muted)]">Entry </span>
-                  <span className="text-[var(--text-primary)] font-mono">{fmtPrice(t.price)}</span>
+                  <span className="text-[var(--text-primary)] font-mono">{fmtPrice(entryPrice)}</span>
                 </div>
                 <div>
                   <span className="text-[var(--text-muted)]">TP </span>
@@ -94,7 +91,7 @@ export default function LiveTradeFeed({ trades }: Props) {
                 </div>
                 <div>
                   <span className="text-[var(--text-muted)]">Size </span>
-                  <span className="text-[var(--text-primary)] font-mono">{t.size}</span>
+                  <span className="text-[var(--text-primary)] font-mono">{fmtAmount(t.size)}</span>
                 </div>
                 {t.confidence != null && (
                   <div>
@@ -128,9 +125,9 @@ export default function LiveTradeFeed({ trades }: Props) {
                 </p>
               )}
             </div>
-          ))
+            );
+          })
         )}
-        <div ref={bottomRef} />
       </div>
     </div>
   );

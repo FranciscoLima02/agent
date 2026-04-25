@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Layers, ArrowUpRight, ArrowDownRight, AlertTriangle } from 'lucide-react';
-import { fmtPrice, pnlColor } from '@/lib/utils';
+import { fmtAmount, fmtPrice, pnlColor } from '@/lib/utils';
 
 export interface Position {
   position_id: string;
@@ -78,11 +78,11 @@ export default function OpenPositions({ positions }: Props) {
                   </div>
                   <div>
                     <span className="text-[var(--text-muted)]">Size </span>
-                    <span className="font-mono text-[var(--text-primary)]">{p.vol}</span>
+                    <span className="font-mono text-[var(--text-primary)]">{fmtAmount(p.vol)}</span>
                   </div>
                   <div>
                     <span className="text-[var(--text-muted)]">Margin </span>
-                    <span className="font-mono text-[var(--text-primary)]">{p.margin.toFixed(2)}</span>
+                    <span className="font-mono text-[var(--text-primary)]">{fmtAmount(p.margin, 6)}</span>
                   </div>
                   <div className={`col-span-3 flex items-center gap-1 ${liqWarning ? 'text-red-400' : 'text-[var(--text-muted)]'}`}>
                     {liqWarning && <AlertTriangle size={10} />}

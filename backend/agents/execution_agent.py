@@ -95,6 +95,13 @@ class ExecutionAgent:
 
     async def _execute(self, decision: Decision, risk: RiskParameters) -> ExecutionResult:
         action = decision.action
+        order_vol = risk.position_size
+        try:
+            spec = await self.client.get_contract_spec(self.symbol)
+            unit = spec.vol_unit if spec.vol_unit > 0 else 1.0
+            order_vol = max(spec.min_vol, round(order_vol / unit) * unit)
+        except Exception as exc:
+            logger.warning(f"contract spec lookup failed (continuing): {exc}")
 
         # ── Set leverage first ─────────────────────────────────────────────
         try:
@@ -120,7 +127,7 @@ class ExecutionAgent:
             side=side,
             open_type=OpenType.ISOLATED,
             order_type=OrderType.MARKET,
-            vol=risk.position_size,
+            vol=order_vol,
             leverage=risk.leverage,
             take_profit_price=risk.tp_price,
             stop_loss_price=risk.sl_price,
@@ -130,6 +137,7 @@ class ExecutionAgent:
 
         if order.order_id:
             self._active_order_ids.append(order.order_id)
+        fill_price = float(order.raw.get("fillPrice") or risk.entry_price)
 
         return ExecutionResult(
             success=order.success,
@@ -137,8 +145,8 @@ class ExecutionAgent:
             action=action,
             symbol=self.symbol,
             side=side_str,
-            size=risk.position_size,
-            price=risk.entry_price,
+            size=order_vol,
+            price=fill_price,
             tp_price=risk.tp_price,
             sl_price=risk.sl_price,
             leverage=risk.leverage,

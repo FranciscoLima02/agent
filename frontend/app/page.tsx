@@ -100,7 +100,7 @@ export default function DashboardPage() {
         break;
 
       case 'trade':
-        setTrades((t) => [...t.slice(-49), data as Trade]);
+        setTrades((t) => [data as Trade, ...t].slice(0, 50));
         break;
 
       case 'cycle_start':

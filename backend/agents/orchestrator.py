@@ -154,6 +154,7 @@ class Orchestrator:
             and settings.paper_trading
             and settings.paper_force_trades
             and results
+            and not any(state.get("positions") for state in self.symbol_states.values())
         ):
             forced_trade = await self._execute_paper_test_trade(results)
             if forced_trade:

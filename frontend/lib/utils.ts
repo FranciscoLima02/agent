@@ -5,10 +5,26 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function fmtPrice(v: number | undefined | null, decimals = 2): string {
+export function fmtPrice(v: number | undefined | null, decimals?: number): string {
+  if (v == null || isNaN(v)) return '—';
+  const abs = Math.abs(v);
+  const dynamicDecimals = decimals ?? (
+    abs >= 100 ? 2 :
+    abs >= 1 ? 4 :
+    abs >= 0.01 ? 6 :
+    abs >= 0.0001 ? 8 :
+    10
+  );
+  return v.toLocaleString('en-US', {
+    minimumFractionDigits: dynamicDecimals,
+    maximumFractionDigits: dynamicDecimals,
+  });
+}
+
+export function fmtAmount(v: number | undefined | null, decimals = 6): string {
   if (v == null || isNaN(v)) return '—';
   return v.toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
+    minimumFractionDigits: 0,
     maximumFractionDigits: decimals,
   });
 }
