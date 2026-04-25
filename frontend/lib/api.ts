@@ -1,5 +1,14 @@
 const BASE = '/api';
 
+function withQuery(path: string, params: Record<string, string | number | undefined>) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value != null && value !== '') query.set(key, String(value));
+  });
+  const qs = query.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
 async function apiFetch(path: string, options?: RequestInit) {
   const res = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
@@ -10,13 +19,13 @@ async function apiFetch(path: string, options?: RequestInit) {
 }
 
 export const api = {
-  getMetrics:    () => apiFetch('/metrics'),
+  getMetrics:    (symbol?: string) => apiFetch(withQuery('/metrics', { symbol })),
   getPositions:  () => apiFetch('/positions'),
   getBalance:    () => apiFetch('/balance'),
-  getTrades:     (limit = 50) => apiFetch(`/trades?limit=${limit}`),
+  getTrades:     (limit = 50, symbol?: string) => apiFetch(withQuery('/trades', { limit, symbol })),
   getAgents:     () => apiFetch('/agent-status'),
   getState:      () => apiFetch('/state'),
-  runCycle:      () => apiFetch('/run-cycle', { method: 'POST' }),
+  runCycle:      (symbol?: string) => apiFetch(withQuery('/run-cycle', { symbol }), { method: 'POST' }),
   train:         () => apiFetch('/train', { method: 'POST' }),
-  getEquity:     () => apiFetch('/equity-curve'),
+  getEquity:     (symbol?: string) => apiFetch(withQuery('/equity-curve', { symbol })),
 };

@@ -30,14 +30,19 @@ class Orchestrator:
 
     def __init__(self, client: MexcFuturesClient):
         self.client = client
-        self.symbol = settings.trading_symbol
+        self.symbols = settings.symbol_list
+        self.symbol = self.symbols[0]
         self.running = False
 
         # ── Agents ────────────────────────────────────────────────────────────
         self.signal_agent = SignalAgent()
         self.decision_agent = DecisionAgent()
         self.risk_agent = RiskAgent()
-        self.execution_agent = ExecutionAgent(client, self.symbol)
+        self.execution_agents = {
+            symbol: ExecutionAgent(client, symbol)
+            for symbol in self.symbols
+        }
+        self.execution_agent = self.execution_agents[self.symbol]
         self.learning_agent = LearningAgent()
 
         # ── State ─────────────────────────────────────────────────────────────
@@ -49,6 +54,20 @@ class Orchestrator:
         self.last_features: Optional[SignalFeatures] = None
         self.last_signal: Optional[SignalOutput] = None
         self.last_decision: Optional[Decision] = None
+        self.symbol_states: Dict[str, Dict[str, Any]] = {
+            symbol: {
+                "positions": [],
+                "balance": None,
+                "features": None,
+                "signal": None,
+                "decision": None,
+                "status": "idle",
+                "last_error": None,
+                "last_cycle_time": None,
+                "market": None,
+            }
+            for symbol in self.symbols
+        }
 
         # ── WebSocket broadcast queue ─────────────────────────────────────────
         self._ws_callbacks: List[Callable] = []
@@ -81,7 +100,7 @@ class Orchestrator:
 
     async def start(self):
         self.running = True
-        logger.info(f"Orchestrator started. Symbol: {self.symbol}, Paper: {settings.paper_trading}")
+        logger.info(f"Orchestrator started. Symbols: {', '.join(self.symbols)}, Paper: {settings.paper_trading}")
         while self.running:
             try:
                 await self.run_cycle()
@@ -96,66 +115,118 @@ class Orchestrator:
 
     # ── Single Cycle ──────────────────────────────────────────────────────────
 
-    async def run_cycle(self) -> Dict[str, Any]:
+    async def run_cycle(self, symbol: Optional[str] = None) -> Dict[str, Any]:
         cycle_start = time.time()
         self.cycle_count += 1
         self.last_cycle_time = cycle_start
 
-        logger.info(f"=== Cycle #{self.cycle_count} ===")
-        await self._broadcast("cycle_start", {"cycle": self.cycle_count})
+        symbols = [symbol.upper()] if symbol else self.symbols
+        logger.info(f"=== Cycle #{self.cycle_count}: {', '.join(symbols)} ===")
+        await self._broadcast("cycle_start", {"cycle": self.cycle_count, "symbols": symbols})
+
+        results = []
+        for active_symbol in symbols:
+            if active_symbol not in self.execution_agents:
+                self.execution_agents[active_symbol] = ExecutionAgent(self.client, active_symbol)
+                self.symbol_states[active_symbol] = {
+                    "positions": [],
+                    "balance": None,
+                    "features": None,
+                    "signal": None,
+                    "decision": None,
+                    "status": "idle",
+                    "last_error": None,
+                    "last_cycle_time": None,
+                    "market": None,
+                }
+                if active_symbol not in self.symbols:
+                    self.symbols.append(active_symbol)
+            results.append(await self._run_symbol_cycle(active_symbol))
+
+        executed = [r for r in results if r.get("status") == "executed"]
+        elapsed = time.time() - cycle_start
+        logger.info(
+            f"Cycle #{self.cycle_count} scanned {len(results)} symbols "
+            f"in {elapsed:.2f}s; executed {len(executed)}"
+        )
+        return {
+            "status": "completed",
+            "cycle": self.cycle_count,
+            "symbols": symbols,
+            "results": results,
+            "executed": len(executed),
+        }
+
+    async def _run_symbol_cycle(self, symbol: str) -> Dict[str, Any]:
+        symbol_start = time.time()
+        self.symbol = symbol
+        self.execution_agent = self.execution_agents[symbol]
+        state = self.symbol_states.setdefault(symbol, {})
+        state["last_cycle_time"] = symbol_start
 
         try:
             # ── 1. Fetch balance & positions ──────────────────────────────────
             self.current_balance = await self.client.get_balance()
             self.current_positions = await self.execution_agent.sync_positions()
+            state["balance"] = self.current_balance
+            state["positions"] = self.current_positions
             await self._broadcast("positions", {
+                "symbol": symbol,
                 "positions": [self._position_to_dict(p) for p in self.current_positions],
                 "balance": self._balance_to_dict(self.current_balance),
             })
 
             # ── 2. Fetch market data ──────────────────────────────────────────
-            candles = await fetch_multi_timeframe(self.client, self.symbol)
+            candles = await fetch_multi_timeframe(self.client, symbol)
             df_1m = candles.get("1m")
             df_5m = candles.get("5m")
 
             if df_1m is None or df_5m is None:
-                logger.warning("Missing candle data, skipping cycle")
-                return {"status": "skipped", "reason": "missing candles"}
+                logger.warning("%s: missing candle data, skipping", symbol)
+                state["status"] = "skipped"
+                return {"symbol": symbol, "status": "skipped", "reason": "missing candles"}
 
-            ticker = await fetch_ticker(self.client, self.symbol)
+            ticker = await fetch_ticker(self.client, symbol)
 
             if ticker:
-                await self._broadcast("market_data", {
-                    "symbol": self.symbol,
+                market = {
+                    "symbol": symbol,
                     "price": ticker.last_price,
                     "change_24h": ticker.change_24h,
                     "volume_24h": ticker.volume_24h,
-                })
+                }
+                state["market"] = market
+                await self._broadcast("market_data", market)
 
             # ── 3. Signal Agent ───────────────────────────────────────────────
             features = compute_features(df_1m)
             features_5m = compute_features(df_5m)
             if features is None or features_5m is None:
-                logger.warning("Could not compute features")
-                return {"status": "skipped", "reason": "feature error"}
+                logger.warning("%s: could not compute features", symbol)
+                state["status"] = "skipped"
+                return {"symbol": symbol, "status": "skipped", "reason": "feature error"}
 
             self.last_features = features
+            state["features"] = features
             signal = self.signal_agent.run(features)
             self.last_signal = signal
+            state["signal"] = signal
 
-            await self._broadcast("signal", signal.to_dict())
+            await self._broadcast("signal", {"symbol": symbol, **signal.to_dict()})
 
             if signal.signal == "neutral":
-                logger.info("Neutral signal, skipping decision")
-                return {"status": "neutral", "signal": signal.to_dict()}
+                logger.info("%s: neutral signal, skipping decision", symbol)
+                state["status"] = "neutral"
+                return {"symbol": symbol, "status": "neutral", "signal": signal.to_dict()}
 
             if not self._passes_higher_timeframe_filter(signal.signal, features_5m):
                 reason = "Higher timeframe trend does not confirm signal"
-                logger.info(reason)
-                return {"status": "filtered", "reason": reason, "signal": signal.to_dict()}
+                logger.info("%s: %s", symbol, reason)
+                state["status"] = "filtered"
+                return {"symbol": symbol, "status": "filtered", "reason": reason, "signal": signal.to_dict()}
 
             # ── 4. Performance metrics ────────────────────────────────────────
-            performance = await get_metrics(self.symbol)
+            performance = await get_metrics(symbol)
             self.learning_agent.performance_cache = performance
 
             # ── 5. ML prediction (augment confidence) ─────────────────────────
@@ -164,7 +235,7 @@ class Orchestrator:
 
             # ── 6. AI Decision Agent ──────────────────────────────────────────
             market_state = {
-                "symbol": self.symbol,
+                "symbol": symbol,
                 "price": features.last_price,
                 "signal": signal.signal,
                 "ml_win_probability": ml_prob,
@@ -174,12 +245,14 @@ class Orchestrator:
             }
             decision = await self.decision_agent.decide(signal, market_state, performance)
             self.last_decision = decision
+            state["decision"] = decision
 
-            await self._broadcast("decision", decision.to_dict())
+            await self._broadcast("decision", {"symbol": symbol, **decision.to_dict()})
 
             if decision.action == "hold":
-                logger.info(f"Decision: HOLD — {decision.reason}")
-                return {"status": "hold", "reason": decision.reason}
+                logger.info("%s: decision HOLD — %s", symbol, decision.reason)
+                state["status"] = "hold"
+                return {"symbol": symbol, "status": "hold", "reason": decision.reason}
 
             # ── 7. Risk Agent ─────────────────────────────────────────────────
             win_rate = performance.get("win_rate", 0.5)
@@ -193,18 +266,20 @@ class Orchestrator:
                 win_rate=win_rate,
             )
 
-            await self._broadcast("risk", risk.to_dict())
+            await self._broadcast("risk", {"symbol": symbol, **risk.to_dict()})
 
             if not risk.approved:
-                logger.info(f"Risk VETO: {risk.reason}")
-                return {"status": "vetoed", "reason": risk.reason}
+                logger.info("%s: risk VETO: %s", symbol, risk.reason)
+                state["status"] = "vetoed"
+                return {"symbol": symbol, "status": "vetoed", "reason": risk.reason}
 
             # ── 8. Execution Agent ────────────────────────────────────────────
             exec_result = await self.execution_agent.execute(decision, risk)
 
             if not exec_result.success:
-                logger.error(f"Execution failed: {exec_result.error}")
-                return {"status": "execution_failed", "error": exec_result.error}
+                logger.error("%s: execution failed: %s", symbol, exec_result.error)
+                state["status"] = "execution_failed"
+                return {"symbol": symbol, "status": "execution_failed", "error": exec_result.error}
 
             # ── 9. Record trade (partial — will update on close) ──────────────
             trade_id = await self.learning_agent.record_trade(
@@ -223,15 +298,18 @@ class Orchestrator:
             }
             await self._broadcast("trade", trade_event)
 
-            elapsed = time.time() - cycle_start
-            logger.info(f"Cycle #{self.cycle_count} complete in {elapsed:.2f}s — {decision.action}")
+            elapsed = time.time() - symbol_start
+            logger.info("%s: cycle complete in %.2fs — %s", symbol, elapsed, decision.action)
 
-            return {"status": "executed", "trade": trade_event}
+            state["status"] = "executed"
+            return {"symbol": symbol, "status": "executed", "trade": trade_event}
 
         except Exception as exc:
             self.last_error = str(exc)
-            logger.error(f"Cycle #{self.cycle_count} error: {exc}", exc_info=True)
-            return {"status": "error", "error": str(exc)}
+            state["last_error"] = str(exc)
+            state["status"] = "error"
+            logger.error("%s: cycle #%s error: %s", symbol, self.cycle_count, exc, exc_info=True)
+            return {"symbol": symbol, "status": "error", "error": str(exc)}
 
     # ── State helpers ─────────────────────────────────────────────────────────
 
@@ -266,9 +344,22 @@ class Orchestrator:
         }
 
     async def get_full_state(self) -> Dict[str, Any]:
-        metrics = await get_metrics(self.symbol)
-        recent_trades = await get_trades(limit=20, symbol=self.symbol)
+        metrics = await get_metrics()
+        recent_trades = await get_trades(limit=20)
         equity_curve = await get_equity_curve(limit=100)
+        symbols_state = {
+            symbol: {
+                "status": state.get("status"),
+                "last_error": state.get("last_error"),
+                "last_cycle_time": state.get("last_cycle_time"),
+                "market": state.get("market"),
+                "positions": [self._position_to_dict(p) for p in state.get("positions", [])],
+                "balance": self._balance_to_dict(state.get("balance")),
+                "signal": state["signal"].to_dict() if state.get("signal") else None,
+                "decision": state["decision"].to_dict() if state.get("decision") else None,
+            }
+            for symbol, state in self.symbol_states.items()
+        }
 
         return {
             "cycle_count": self.cycle_count,
@@ -276,17 +367,30 @@ class Orchestrator:
             "last_error": self.last_error,
             "running": self.running,
             "symbol": self.symbol,
+            "symbols": self.symbols,
+            "symbol_states": symbols_state,
             "paper_trading": settings.paper_trading,
             "metrics": metrics,
             "recent_trades": recent_trades,
             "equity_curve": equity_curve,
-            "positions": [self._position_to_dict(p) for p in self.current_positions],
+            "positions": [
+                self._position_to_dict(p)
+                for state in self.symbol_states.values()
+                for p in state.get("positions", [])
+            ],
             "balance": self._balance_to_dict(self.current_balance),
             "agents": {
                 "signal": self.signal_agent.get_status(),
                 "decision": self.decision_agent.get_status(),
                 "risk": self.risk_agent.get_status(),
-                "execution": self.execution_agent.get_status(),
+                "execution": {
+                    "name": "ExecutionAgent",
+                    "status": "multi",
+                    "symbols": {
+                        symbol: agent.get_status()
+                        for symbol, agent in self.execution_agents.items()
+                    },
+                },
                 "learning": self.learning_agent.get_status(),
             },
         }

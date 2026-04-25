@@ -7,10 +7,10 @@ import logging
 import os
 import sys
 from contextlib import asynccontextmanager
-from typing import Set
+from typing import Optional, Set
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 # Ensure backend root is on path
@@ -125,24 +125,25 @@ async def root():
     return {
         "service": "Crypto Futures Trading System",
         "paper_trading": settings.paper_trading,
-        "symbol": settings.trading_symbol,
+        "symbol": settings.symbol_list[0],
+        "symbols": settings.symbol_list,
     }
 
 
 @app.post("/run-cycle")
-async def run_cycle():
+async def run_cycle(symbol: Optional[str] = Query(default=None)):
     """Manually trigger one trading cycle."""
     if orchestrator is None:
         raise HTTPException(status_code=503, detail="Orchestrator not ready")
-    result = await orchestrator.run_cycle()
+    result = await orchestrator.run_cycle(symbol=symbol)
     return result
 
 
 @app.get("/metrics")
-async def get_metrics_endpoint():
+async def get_metrics_endpoint(symbol: Optional[str] = Query(default=None)):
     """Get performance metrics."""
-    metrics = await get_metrics(settings.trading_symbol)
-    equity_curve = await get_equity_curve(limit=100)
+    metrics = await get_metrics(symbol)
+    equity_curve = await get_equity_curve(limit=100, symbol=symbol)
     return {**metrics, "equity_curve": equity_curve}
 
 
@@ -151,7 +152,9 @@ async def get_positions_endpoint():
     """Get current open positions."""
     if orchestrator is None:
         return {"positions": []}
-    positions = await orchestrator.execution_agent.sync_positions()
+    positions = []
+    for agent in orchestrator.execution_agents.values():
+        positions.extend(await agent.sync_positions())
     return {
         "positions": [orchestrator._position_to_dict(p) for p in positions]
     }
@@ -167,9 +170,9 @@ async def get_balance_endpoint():
 
 
 @app.get("/trades")
-async def get_trades_endpoint(limit: int = 50):
+async def get_trades_endpoint(limit: int = 50, symbol: Optional[str] = Query(default=None)):
     """Get recent trade history."""
-    trades = await get_trades(limit=limit, symbol=settings.trading_symbol)
+    trades = await get_trades(limit=limit, symbol=symbol)
     return {"trades": trades, "count": len(trades)}
 
 
@@ -191,6 +194,16 @@ async def get_agent_status():
             "cycle_count": orchestrator.cycle_count,
             "last_cycle_time": orchestrator.last_cycle_time,
             "last_error": orchestrator.last_error,
+            "symbols": orchestrator.symbols,
+            "symbol_states": {
+                symbol: {
+                    "status": state.get("status"),
+                    "last_error": state.get("last_error"),
+                    "last_cycle_time": state.get("last_cycle_time"),
+                    "market": state.get("market"),
+                }
+                for symbol, state in orchestrator.symbol_states.items()
+            },
         },
     }
 
@@ -213,8 +226,8 @@ async def get_full_state():
 
 
 @app.get("/equity-curve")
-async def get_equity_curve_endpoint(limit: int = 200):
-    curve = await get_equity_curve(limit=limit)
+async def get_equity_curve_endpoint(limit: int = 200, symbol: Optional[str] = Query(default=None)):
+    curve = await get_equity_curve(limit=limit, symbol=symbol)
     return {"curve": curve}
 
 

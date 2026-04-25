@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings
-from typing import Optional
+from typing import List, Optional
 
 
 class Settings(BaseSettings):
@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     mexc_api_key: str = ""
     mexc_api_secret: str = ""
     trading_symbol: str = "BTC_USDT"
+    trading_symbols: str = "BTC_USDT,ETH_USDT,SOL_USDT,XRP_USDT,BNB_USDT,DOGE_USDT,ADA_USDT,AVAX_USDT,LINK_USDT,DOT_USDT"
     paper_trading: bool = True
     max_capital_risk: float = 0.02
     default_leverage: int = 5
@@ -32,6 +33,18 @@ class Settings(BaseSettings):
     slippage_pct: float = 0.0002
     max_open_positions: int = 1
     openai_model: str = "gpt-4o-mini"
+
+    @property
+    def symbol_list(self) -> List[str]:
+        raw = self.trading_symbols or self.trading_symbol
+        symbols = []
+        for item in raw.split(","):
+            symbol = item.strip().upper()
+            if not symbol:
+                continue
+            if symbol not in symbols:
+                symbols.append(symbol)
+        return symbols or [self.trading_symbol]
 
     class Config:
         env_file = ".env"

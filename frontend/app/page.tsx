@@ -28,9 +28,16 @@ export default function DashboardPage() {
   const [decision,     setDecision]     = useState<any>(null);
   const [risk,         setRisk]         = useState<any>(null);
   const [symbol,       setSymbol]       = useState('BTC_USDT');
+  const [symbols,      setSymbols]      = useState<string[]>(['BTC_USDT']);
+  const [selectedSymbol, setSelectedSymbol] = useState('BTC_USDT');
+  const [symbolStates, setSymbolStates] = useState<Record<string, any>>({});
+  const [markets,      setMarkets]      = useState<Record<string, any>>({});
+  const [signals,      setSignals]      = useState<Record<string, any>>({});
+  const [decisions,    setDecisions]    = useState<Record<string, any>>({});
+  const [risks,        setRisks]        = useState<Record<string, any>>({});
   const [paper,        setPaper]        = useState(true);
   const [cycleCount,   setCycleCount]   = useState(0);
-  const [priceHistory, setPriceHistory] = useState<{ timestamp: number; price: number }[]>([]);
+  const [priceHistory, setPriceHistory] = useState<Record<string, { timestamp: number; price: number }[]>>({});
 
   const initialLoadDone = useRef(false);
 
@@ -50,33 +57,46 @@ export default function DashboardPage() {
         if (data.orchestrator) setOrchestrator(data.orchestrator);
         if (data.recent_trades) setTrades(data.recent_trades.slice(-50));
         if (data.symbol)       setSymbol(data.symbol);
+        if (data.symbols?.length) {
+          setSymbols(data.symbols);
+          setSelectedSymbol((current) => data.symbols.includes(current) ? current : data.symbols[0]);
+        }
+        if (data.symbol_states) setSymbolStates(data.symbol_states);
         if (data.paper_trading != null) setPaper(data.paper_trading);
         setCycleCount(data.cycle_count ?? 0);
         break;
 
       case 'positions':
-        setPositions(data.positions ?? []);
+        setPositions((current) => {
+          const other = current.filter((p) => p.symbol !== data.symbol);
+          return [...other, ...(data.positions ?? [])];
+        });
         if (data.balance) setBalance(data.balance);
         break;
 
       case 'market_data':
         setMarket(data);
+        setMarkets((current) => ({ ...current, [data.symbol]: data }));
         setPriceHistory((h) => {
-          const next = [...h, { timestamp: lastMessage.ts, price: data.price }];
-          return next.slice(-MAX_PRICE_HISTORY);
+          const history = h[data.symbol] ?? [];
+          const next = [...history, { timestamp: lastMessage.ts, price: data.price }];
+          return { ...h, [data.symbol]: next.slice(-MAX_PRICE_HISTORY) };
         });
         break;
 
       case 'signal':
         setSignal(data);
+        setSignals((current) => ({ ...current, [data.symbol]: data }));
         break;
 
       case 'decision':
         setDecision(data);
+        setDecisions((current) => ({ ...current, [data.symbol]: data }));
         break;
 
       case 'risk':
         setRisk(data);
+        setRisks((current) => ({ ...current, [data.symbol]: data }));
         break;
 
       case 'trade':
@@ -114,6 +134,14 @@ export default function DashboardPage() {
         setAgents(agentsRes.value.agents ?? {});
         setOrchestrator(agentsRes.value.orchestrator ?? null);
         setCycleCount(agentsRes.value.orchestrator?.cycle_count ?? 0);
+        if (agentsRes.value.orchestrator?.symbols?.length) {
+          const nextSymbols = agentsRes.value.orchestrator.symbols;
+          setSymbols(nextSymbols);
+          setSelectedSymbol((current) => nextSymbols.includes(current) ? current : nextSymbols[0]);
+        }
+        if (agentsRes.value.orchestrator?.symbol_states) {
+          setSymbolStates(agentsRes.value.orchestrator.symbol_states);
+        }
       }
     } catch { /* ignore */ }
   }, []);
@@ -132,17 +160,43 @@ export default function DashboardPage() {
   }, [fetchAll]);
 
   /* ── Render ────────────────────────────────────────────────────────────── */
+  const activeMarket = markets[selectedSymbol] ?? symbolStates[selectedSymbol]?.market ?? market;
+  const activeSignal = signals[selectedSymbol] ?? symbolStates[selectedSymbol]?.signal ?? signal;
+  const activeDecision = decisions[selectedSymbol] ?? symbolStates[selectedSymbol]?.decision ?? decision;
+  const activeRisk = risks[selectedSymbol] ?? risk;
+  const activePriceHistory = priceHistory[selectedSymbol] ?? [];
+
   return (
     <div className="min-h-screen" style={{ background: 'var(--bg-primary)' }}>
       <Header
         connected={connected}
         paperTrading={paper}
-        symbol={symbol}
+        symbol={symbols.length > 1 ? `${symbols.length} markets` : symbol}
         cycleCount={cycleCount}
         onCycleRun={fetchAll}
       />
 
       <main className="max-w-[1600px] mx-auto p-3 sm:p-4 space-y-4">
+        <div className="flex flex-wrap gap-2">
+          {symbols.map((item) => {
+            const state = symbolStates[item];
+            const isSelected = item === selectedSymbol;
+            return (
+              <button
+                key={item}
+                onClick={() => setSelectedSymbol(item)}
+                className={`text-xs px-3 py-1.5 rounded font-mono transition-all ${
+                  isSelected ? 'badge-green' : 'badge-blue'
+                }`}
+              >
+                {item}
+                {state?.status && (
+                  <span className="ml-2 opacity-75 font-sans">{state.status}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
 
         {/* Row 1: Performance + Market + Decision */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -151,9 +205,9 @@ export default function DashboardPage() {
           </div>
           <div className="space-y-4">
             <MarketDataPanel
-              market={market}
-              signal={signal}
-              priceHistory={priceHistory}
+              market={activeMarket}
+              signal={activeSignal}
+              priceHistory={activePriceHistory}
               connected={connected}
             />
           </div>
@@ -166,7 +220,7 @@ export default function DashboardPage() {
           </div>
           <div className="space-y-4">
             <OpenPositions positions={positions} />
-            <DecisionPanel decision={decision} risk={risk} />
+            <DecisionPanel decision={activeDecision} risk={activeRisk} />
           </div>
           <div>
             <AgentStatus agents={agents} orchestrator={orchestrator} />

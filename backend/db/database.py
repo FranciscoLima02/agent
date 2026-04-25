@@ -171,11 +171,17 @@ async def get_metrics(symbol: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
-async def get_equity_curve(limit: int = 200) -> List[Dict[str, Any]]:
+async def get_equity_curve(limit: int = 200, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+    query = "SELECT timestamp, pnl FROM trades"
+    params = []
+    if symbol:
+        query += " WHERE symbol = ?"
+        params.append(symbol)
+    query += " ORDER BY timestamp ASC LIMIT ?"
+    params.append(limit)
+
     async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT timestamp, pnl FROM trades ORDER BY timestamp ASC LIMIT ?", (limit,)
-        ) as cursor:
+        async with db.execute(query, params) as cursor:
             rows = await cursor.fetchall()
 
     curve = []
