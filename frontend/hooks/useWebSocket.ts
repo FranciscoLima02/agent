@@ -13,8 +13,18 @@ export function useWebSocket(url: string) {
   const [lastMessage, setLastMessage] = useState<WsMessage | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout>>();
+  const shouldReconnect = useRef(true);
 
   const connect = useCallback(() => {
+    if (
+      wsRef.current?.readyState === WebSocket.CONNECTING ||
+      wsRef.current?.readyState === WebSocket.OPEN
+    ) {
+      return;
+    }
+
+    shouldReconnect.current = true;
+
     try {
       const ws = new WebSocket(url);
       wsRef.current = ws;
@@ -38,7 +48,12 @@ export function useWebSocket(url: string) {
       ws.onclose = () => {
         setConnected(false);
         clearInterval((ws as any)._ping);
-        reconnectTimer.current = setTimeout(connect, 3000);
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (shouldReconnect.current) {
+          reconnectTimer.current = setTimeout(connect, 3000);
+        }
       };
 
       ws.onerror = () => {
@@ -48,10 +63,28 @@ export function useWebSocket(url: string) {
   }, [url]);
 
   useEffect(() => {
+    shouldReconnect.current = true;
     connect();
     return () => {
+      shouldReconnect.current = false;
       clearTimeout(reconnectTimer.current);
-      wsRef.current?.close();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (!ws) return;
+
+      clearInterval((ws as any)._ping);
+
+      if (ws.readyState === WebSocket.CONNECTING) {
+        ws.onopen = () => ws.close(1000, 'component unmounted');
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.onmessage = null;
+        return;
+      }
+
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close(1000, 'component unmounted');
+      }
     };
   }, [connect]);
 
