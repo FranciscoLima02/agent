@@ -262,12 +262,14 @@ class Orchestrator:
             win_rate = performance.get("win_rate", 0.5)
             if performance.get("trade_count", 0) < 20 or win_rate <= 0:
                 win_rate = 0.5
+            contract_spec = await self.client.get_contract_spec(symbol)
             risk = self.risk_agent.evaluate(
                 decision,
                 self.current_balance,
                 features,
                 self.current_positions,
                 win_rate=win_rate,
+                contract_size=contract_spec.contract_size,
             )
 
             await self._broadcast("risk", {"symbol": symbol, **risk.to_dict()})

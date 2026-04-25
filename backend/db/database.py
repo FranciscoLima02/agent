@@ -13,6 +13,16 @@ import aiosqlite
 logger = logging.getLogger(__name__)
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "db", "trades.db")
+EXCLUDED_TRADE_REASON_PATTERNS = ("%PAPER TEST forced trade%",)
+
+
+def _trade_filter_clause(symbol: Optional[str] = None) -> tuple[str, List[Any]]:
+    clauses = ["COALESCE(reason, '') NOT LIKE ?" for _ in EXCLUDED_TRADE_REASON_PATTERNS]
+    params: List[Any] = list(EXCLUDED_TRADE_REASON_PATTERNS)
+    if symbol:
+        clauses.append("symbol = ?")
+        params.append(symbol)
+    return " WHERE " + " AND ".join(clauses), params
 
 
 async def init_db() -> None:
@@ -97,10 +107,8 @@ async def insert_trade(trade: Dict[str, Any]) -> int:
 
 async def get_trades(limit: int = 100, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
     query = "SELECT * FROM trades"
-    params = []
-    if symbol:
-        query += " WHERE symbol = ?"
-        params.append(symbol)
+    where, params = _trade_filter_clause(symbol)
+    query += where
     query += " ORDER BY timestamp DESC LIMIT ?"
     params.append(limit)
 
@@ -121,10 +129,8 @@ async def get_trades(limit: int = 100, symbol: Optional[str] = None) -> List[Dic
 
 async def get_metrics(symbol: Optional[str] = None) -> Dict[str, Any]:
     query = "SELECT pnl, outcome FROM trades"
-    params = []
-    if symbol:
-        query += " WHERE symbol = ?"
-        params.append(symbol)
+    where, params = _trade_filter_clause(symbol)
+    query += where
 
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(query, params) as cursor:
@@ -173,10 +179,8 @@ async def get_metrics(symbol: Optional[str] = None) -> Dict[str, Any]:
 
 async def get_equity_curve(limit: int = 200, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
     query = "SELECT timestamp, pnl FROM trades"
-    params = []
-    if symbol:
-        query += " WHERE symbol = ?"
-        params.append(symbol)
+    where, params = _trade_filter_clause(symbol)
+    query += where
     query += " ORDER BY timestamp ASC LIMIT ?"
     params.append(limit)
 
@@ -193,9 +197,17 @@ async def get_equity_curve(limit: int = 200, symbol: Optional[str] = None) -> Li
 
 
 async def get_training_data(min_samples: int = 10) -> Optional[List[Dict[str, Any]]]:
+    excluded_clause = " AND ".join(
+        "COALESCE(reason, '') NOT LIKE ?" for _ in EXCLUDED_TRADE_REASON_PATTERNS
+    )
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-            "SELECT indicators, outcome FROM trades WHERE outcome IN ('win', 'loss') ORDER BY timestamp ASC"
+            f"""
+            SELECT indicators, outcome FROM trades
+            WHERE outcome IN ('win', 'loss') AND {excluded_clause}
+            ORDER BY timestamp ASC
+            """,
+            list(EXCLUDED_TRADE_REASON_PATTERNS),
         ) as cursor:
             rows = await cursor.fetchall()
 

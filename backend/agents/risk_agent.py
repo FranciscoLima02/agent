@@ -59,10 +59,11 @@ class RiskAgent:
         features: SignalFeatures,
         open_positions: list,
         win_rate: float = 0.5,
+        contract_size: float = 1.0,
     ) -> RiskParameters:
         self.status = "running"
         try:
-            params = self._evaluate(decision, balance, features, open_positions, win_rate)
+            params = self._evaluate(decision, balance, features, open_positions, win_rate, contract_size)
             self.last_params = params
             self.status = "ok"
             return params
@@ -88,9 +89,11 @@ class RiskAgent:
         features: SignalFeatures,
         open_positions: list,
         win_rate: float,
+        contract_size: float,
     ) -> RiskParameters:
         price = features.last_price
         equity = balance.equity
+        contract_size = max(float(contract_size or 1.0), 0.00000001)
 
         # ── Veto: no API key / zero balance ──────────────────────────────────
         if equity <= 0:
@@ -161,8 +164,8 @@ class RiskAgent:
         leverage = max(settings.min_leverage, min(settings.max_leverage, leverage))
 
         # ── Position size in contracts ────────────────────────────────────────
-        # SL distance in dollars per contract
-        sl_distance = price * sl_percent / 100
+        # SL distance in USDT per contract.
+        sl_distance = price * contract_size * sl_percent / 100
         if sl_distance <= 0:
             return self._veto("Invalid SL distance")
 
@@ -189,10 +192,10 @@ class RiskAgent:
             )
 
         # ── Margin check ──────────────────────────────────────────────────────
-        required_margin = price * contracts / leverage
+        required_margin = price * contracts * contract_size / leverage
         if required_margin > balance.available * 0.9:
             # Scale down
-            contracts = (balance.available * 0.9 * leverage / price) * 0.5
+            contracts = (balance.available * 0.9 * leverage / (price * contract_size)) * 0.5
             contracts = max(0.001, round(contracts, 3))
             risk_amount = contracts * sl_distance
 

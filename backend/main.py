@@ -7,11 +7,12 @@ import logging
 import os
 import sys
 from contextlib import asynccontextmanager
-from typing import Optional, Set
+from typing import Optional, Set, Dict, Any, List
 
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 # Ensure backend root is on path
 sys.path.insert(0, os.path.dirname(__file__))
@@ -33,6 +34,119 @@ orchestrator: Orchestrator = None
 ws_clients: Set[WebSocket] = set()
 
 
+class AgentChatRequest(BaseModel):
+    message: str
+    symbol: Optional[str] = None
+
+
+def _format_money(value: Any) -> str:
+    try:
+        return f"{float(value):.4f}"
+    except Exception:
+        return "0.0000"
+
+
+def _latest_trade_summary(trades: List[Dict[str, Any]]) -> str:
+    if not trades:
+        return "There are no valid recorded trades yet. Old forced test trades are excluded from metrics and feed."
+    trade = trades[0]
+    return (
+        f"Latest valid trade: {trade.get('action', 'unknown')} {trade.get('symbol', '')} "
+        f"at {_format_money(trade.get('entry_price'))}, size {_format_money(trade.get('size'))}, "
+        f"PnL {_format_money(trade.get('pnl'))} USDT. Reason: {trade.get('reason') or 'n/a'}."
+    )
+
+
+def _explain_symbol_state(symbol: str, state: Dict[str, Any], metrics: Dict[str, Any], trades: List[Dict[str, Any]]) -> str:
+    status = state.get("status") or "idle"
+    signal = state.get("signal")
+    decision = state.get("decision")
+    market = state.get("market") or {}
+    positions = state.get("positions") or []
+
+    lines = [
+        f"For {symbol}, current status is `{status}`.",
+        f"Account metrics currently show {metrics.get('trade_count', 0)} valid trades, "
+        f"total PnL {_format_money(metrics.get('total_pnl'))} USDT, win rate {float(metrics.get('win_rate', 0) or 0) * 100:.1f}%.",
+    ]
+
+    if market:
+        lines.append(
+            f"Last market snapshot: price {_format_money(market.get('price'))}, "
+            f"24h change {_format_money(market.get('change_24h'))}, "
+            f"24h volume {_format_money(market.get('volume_24h'))}."
+        )
+
+    if signal:
+        reasons = signal.get("reasons") or []
+        lines.append(
+            f"Signal is `{signal.get('signal', 'unknown')}` with bullish "
+            f"{float(signal.get('bullish_score', 0) or 0) * 100:.1f}% and bearish "
+            f"{float(signal.get('bearish_score', 0) or 0) * 100:.1f}%. "
+            f"Expected value estimate is {_format_money(signal.get('expected_value'))}."
+        )
+        if reasons:
+            lines.append("Main signal reasons: " + "; ".join(str(r) for r in reasons[:5]) + ".")
+    else:
+        lines.append("No completed signal snapshot is available for this symbol yet.")
+
+    if decision:
+        lines.append(
+            f"Decision agent chose `{decision.get('action', 'hold')}` at "
+            f"{float(decision.get('confidence', 0) or 0) * 100:.1f}% confidence. "
+            f"Reason: {decision.get('reason') or 'n/a'}."
+        )
+    else:
+        lines.append("Decision agent has not produced a trade decision for this symbol in the current run.")
+
+    if positions:
+        pos_bits = []
+        for pos in positions[:3]:
+            pos_bits.append(
+                f"{pos.get('side')} {pos.get('symbol')} size {_format_money(pos.get('vol'))} "
+                f"entry {_format_money(pos.get('avg_price'))} PnL {_format_money(pos.get('unrealised_pnl'))}"
+            )
+        lines.append("Open positions: " + "; ".join(pos_bits) + ".")
+    else:
+        lines.append("There are no open positions for this symbol.")
+
+    if status in ("neutral", "filtered", "hold", "vetoed"):
+        lines.append(
+            "So the agent did not trade because the signal/decision/risk gates did not all approve a directional setup."
+        )
+    elif status == "executed":
+        lines.append("The agent traded because signal, decision, risk sizing, and execution all passed.")
+    elif status == "error":
+        lines.append(f"The symbol cycle hit an error: {state.get('last_error') or 'unknown error'}.")
+
+    lines.append(_latest_trade_summary(trades))
+    return "\n".join(lines)
+
+
+def _answer_agent_chat(message: str, symbol: str, full_state: Dict[str, Any]) -> str:
+    lower = message.lower()
+    metrics = full_state.get("metrics") or {}
+    trades = full_state.get("recent_trades") or []
+    symbol_states = full_state.get("symbol_states") or {}
+    state = symbol_states.get(symbol) or {}
+
+    if "real" in lower or "live" in lower or "money" in lower:
+        return (
+            _explain_symbol_state(symbol, state, metrics, trades)
+            + "\n\nLive money is currently protected by two switches: PAPER_TRADING must be false "
+            "and ALLOW_LIVE_TRADING must be true. This chat can explain decisions but cannot place orders."
+        )
+
+    if "fake" in lower or "forced" in lower:
+        return (
+            "Forced trades are removed from the execution path. Existing old forced-test rows are excluded "
+            "from the normal trade feed, metrics, equity curve, and training data. "
+            "They can still exist inside SQLite unless you explicitly approve deleting local history."
+        )
+
+    return _explain_symbol_state(symbol, state, metrics, trades)
+
+
 # ── Lifespan ──────────────────────────────────────────────────────────────────
 
 @asynccontextmanager
@@ -46,6 +160,10 @@ async def lifespan(app: FastAPI):
         logger.info("PAPER TRADING MODE — no real orders will be placed")
         client = PaperTradingClient(settings.mexc_api_key, settings.mexc_api_secret)
     else:
+        if not settings.allow_live_trading:
+            raise RuntimeError(
+                "LIVE TRADING BLOCKED: set ALLOW_LIVE_TRADING=true together with PAPER_TRADING=false"
+            )
         logger.warning("LIVE TRADING MODE — real orders will be placed!")
         client = MexcFuturesClient(settings.mexc_api_key, settings.mexc_api_secret)
 
@@ -140,6 +258,7 @@ async def root():
     return {
         "service": "Crypto Futures Trading System",
         "paper_trading": settings.paper_trading,
+        "live_trading_enabled": (not settings.paper_trading) and settings.allow_live_trading,
         "symbol": symbols[0] if symbols else settings.trading_symbol,
         "symbols": symbols,
         "max_symbols_per_cycle": settings.max_symbols_per_cycle,
@@ -239,6 +358,28 @@ async def get_full_state():
     if orchestrator is None:
         return {}
     return await orchestrator.get_full_state()
+
+
+@app.post("/chat")
+async def agent_chat(request: AgentChatRequest):
+    """Ask the local agent state why it traded, held, or vetoed."""
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Orchestrator not ready")
+
+    message = request.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message is required")
+
+    full_state = await orchestrator.get_full_state()
+    symbols = full_state.get("symbols") or []
+    symbol = (request.symbol or full_state.get("symbol") or (symbols[0] if symbols else settings.trading_symbol)).upper()
+    if symbol not in (full_state.get("symbol_states") or {}) and symbols:
+        symbol = symbols[0]
+
+    return {
+        "symbol": symbol,
+        "answer": _answer_agent_chat(message, symbol, full_state),
+    }
 
 
 @app.get("/equity-curve")

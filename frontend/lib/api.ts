@@ -25,6 +25,10 @@ export const api = {
   getTrades:     (limit = 50, symbol?: string) => apiFetch(withQuery('/trades', { limit, symbol })),
   getAgents:     () => apiFetch('/agent-status'),
   getState:      () => apiFetch('/state'),
+  chat:          (message: string, symbol?: string) => apiFetch('/chat', {
+    method: 'POST',
+    body: JSON.stringify({ message, symbol }),
+  }),
   runCycle:      (symbol?: string) => apiFetch(withQuery('/run-cycle', { symbol }), { method: 'POST' }),
   train:         () => apiFetch('/train', { method: 'POST' }),
   getEquity:     (symbol?: string) => apiFetch(withQuery('/equity-curve', { symbol })),

@@ -8,6 +8,7 @@ import OpenPositions, { Position } from '@/components/OpenPositions';
 import AgentStatus from '@/components/AgentStatus';
 import MarketDataPanel from '@/components/MarketDataPanel';
 import DecisionPanel from '@/components/DecisionPanel';
+import AgentChat from '@/components/AgentChat';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { api } from '@/lib/api';
 
@@ -224,6 +225,12 @@ export default function DashboardPage() {
           </div>
           <div>
             <AgentStatus agents={agents} orchestrator={orchestrator} />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2">
+            <AgentChat symbol={selectedSymbol} />
           </div>
         </div>
 

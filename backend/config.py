@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     trading_symbols: str = "ALL"
     max_symbols_per_cycle: int = 50
     paper_trading: bool = True
+    allow_live_trading: bool = False
     max_capital_risk: float = 0.02
     default_leverage: int = 5
     min_leverage: int = 3

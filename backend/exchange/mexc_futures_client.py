@@ -467,14 +467,40 @@ class PaperTradingClient(MexcFuturesClient):
         return max(spec.min_vol, normalized)
 
     async def get_balance(self, currency: str = "USDT") -> Balance:
+        await self._sync_paper_marks()
         return self._paper_balance
 
     async def get_positions(self, symbol: Optional[str] = None) -> List[Position]:
+        await self._sync_paper_marks()
         if symbol:
             return [p for p in self._paper_positions if p.symbol == symbol]
         return list(self._paper_positions)
 
+    async def _sync_paper_marks(self) -> None:
+        total_margin = 0.0
+        total_unrealised = 0.0
+        for position in self._paper_positions:
+            try:
+                ticker = await self.get_ticker(position.symbol)
+                mark_price = ticker.last_price
+                spec = await self.get_contract_spec(position.symbol)
+            except Exception:
+                mark_price = position.avg_price
+                spec = ContractSpec(symbol=position.symbol)
+
+            if position.side == 1:
+                pnl = (mark_price - position.avg_price) * position.vol * spec.contract_size
+            else:
+                pnl = (position.avg_price - mark_price) * position.vol * spec.contract_size
+            position.unrealised_pnl = pnl
+            total_margin += position.margin
+            total_unrealised += pnl
+
+        self._paper_balance.unrealised_pnl = total_unrealised
+        self._paper_balance.equity = self._paper_balance.available + total_margin + total_unrealised
+
     async def place_order(self, request: PlaceOrderRequest) -> OrderResponse:
+        await self._sync_paper_marks()
         self._order_counter += 1
         order_id = f"PAPER-{self._order_counter}"
         request.vol = await self._normalize_order_vol(request.symbol, request.vol)
