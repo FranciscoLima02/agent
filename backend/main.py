@@ -143,7 +143,6 @@ async def root():
         "symbol": symbols[0] if symbols else settings.trading_symbol,
         "symbols": symbols,
         "max_symbols_per_cycle": settings.max_symbols_per_cycle,
-        "paper_force_trades": settings.paper_force_trades,
     }
 
 

@@ -9,8 +9,6 @@ class Settings(BaseSettings):
     trading_symbol: str = "BTC_USDT"
     trading_symbols: str = "ALL"
     max_symbols_per_cycle: int = 50
-    paper_force_trades: bool = True
-    paper_test_position_size: float = 0.001
     paper_trading: bool = True
     max_capital_risk: float = 0.02
     default_leverage: int = 5

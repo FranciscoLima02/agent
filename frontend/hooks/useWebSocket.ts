@@ -30,6 +30,10 @@ export function useWebSocket(url: string) {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (wsRef.current !== ws) {
+          ws.close(1000, 'stale socket');
+          return;
+        }
         setConnected(true);
         // Keepalive ping
         const ping = setInterval(() => {
@@ -46,27 +50,29 @@ export function useWebSocket(url: string) {
       };
 
       ws.onclose = () => {
-        setConnected(false);
         clearInterval((ws as any)._ping);
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-        }
+        if (wsRef.current !== ws) return;
+
+        setConnected(false);
+        wsRef.current = null;
         if (shouldReconnect.current) {
           reconnectTimer.current = setTimeout(connect, 3000);
         }
       };
 
       ws.onerror = () => {
-        ws.close();
+        if (wsRef.current === ws) ws.close();
       };
     } catch { /* ignore */ }
   }, [url]);
 
   useEffect(() => {
     shouldReconnect.current = true;
-    connect();
+    const initialConnectTimer = setTimeout(connect, 0);
+
     return () => {
       shouldReconnect.current = false;
+      clearTimeout(initialConnectTimer);
       clearTimeout(reconnectTimer.current);
       const ws = wsRef.current;
       wsRef.current = null;
