@@ -1,0 +1,70 @@
+"""
+market_data.py — Fetches candles and tickers from MEXC Futures.
+"""
+
+import asyncio
+import logging
+from typing import List, Optional
+
+import pandas as pd
+
+from exchange.mexc_futures_client import MexcFuturesClient, Candle, Ticker
+
+logger = logging.getLogger(__name__)
+
+
+async def fetch_ticker(client: MexcFuturesClient, symbol: str) -> Optional[Ticker]:
+    try:
+        return await client.get_ticker(symbol)
+    except Exception as exc:
+        logger.error(f"fetch_ticker error: {exc}")
+        return None
+
+
+async def fetch_candles(
+    client: MexcFuturesClient,
+    symbol: str,
+    interval: str = "Min1",
+    limit: int = 200,
+) -> Optional[pd.DataFrame]:
+    """
+    Returns a DataFrame with columns:
+        timestamp, open, high, low, close, volume
+    Sorted ascending by timestamp.
+    """
+    try:
+        candles: List[Candle] = await client.get_candles(symbol, interval=interval, limit=limit)
+        if not candles:
+            return None
+        df = pd.DataFrame([
+            {
+                "timestamp": c.timestamp,
+                "open": c.open,
+                "high": c.high,
+                "low": c.low,
+                "close": c.close,
+                "volume": c.volume,
+            }
+            for c in candles
+        ])
+        df = df.sort_values("timestamp").reset_index(drop=True)
+        df["datetime"] = pd.to_datetime(df["timestamp"], unit="s")
+        return df
+    except Exception as exc:
+        logger.error(f"fetch_candles error: {exc}")
+        return None
+
+
+async def fetch_multi_timeframe(
+    client: MexcFuturesClient,
+    symbol: str,
+) -> dict:
+    """
+    Fetch both 1m and 5m candles concurrently.
+    Returns {"1m": DataFrame, "5m": DataFrame}
+    """
+    df_1m, df_5m = await asyncio.gather(
+        fetch_candles(client, symbol, interval="Min1", limit=200),
+        fetch_candles(client, symbol, interval="Min5", limit=100),
+    )
+    return {"1m": df_1m, "5m": df_5m}

@@ -1,0 +1,123 @@
+============================================================
+  CRYPTO FUTURES TRADING SYSTEM — SETUP & USAGE GUIDE
+============================================================
+
+REQUIREMENTS
+------------
+- Python 3.11+
+- Node.js 18+
+- MEXC Futures account with API keys
+- OpenAI API key
+
+------------------------------------------------------------
+STEP 1: CONFIGURE ENVIRONMENT
+------------------------------------------------------------
+Copy backend/.env.example to backend/.env and fill in:
+
+  OPENAI_API_KEY=sk-...
+  MEXC_API_KEY=your_mexc_api_key
+  MEXC_API_SECRET=your_mexc_api_secret
+  TRADING_SYMBOL=BTC_USDT
+  PAPER_TRADING=true          # Set false for live trading
+  MAX_CAPITAL_RISK=0.02       # 2% max risk per trade
+  DEFAULT_LEVERAGE=5
+  MIN_CONFIDENCE=0.72
+  MIN_SIGNAL_STRENGTH=0.52
+  MIN_REWARD_RISK=1.6
+  MAX_OPEN_POSITIONS=1
+  MAX_ATR_PCT=0.012
+
+Profitability is never guaranteed. Keep PAPER_TRADING=true until
+the strategy is profitable on out-of-sample candles and paper fills.
+
+------------------------------------------------------------
+STEP 2: BACKEND SETUP
+------------------------------------------------------------
+  cd backend
+  pip install -r requirements.txt
+  python main.py
+
+Backend runs at: http://localhost:8000
+WebSocket at:    ws://localhost:8000/ws/live
+API Docs at:     http://localhost:8000/docs
+
+------------------------------------------------------------
+STEP 2B: BACKTEST BEFORE TRADING
+------------------------------------------------------------
+Run the deterministic strategy gate on a 1-minute OHLCV CSV:
+
+  cd backend
+  python backtest.py --csv /path/to/BTC_USDT_1m.csv
+  python backtest.py --csv /path/to/BTC_USDT_1m.csv --optimize
+
+CSV columns required:
+  timestamp, open, high, low, close, volume
+
+Only move to live trading after repeated profitable tests across
+different date ranges. Futures fees and slippage are included.
+
+------------------------------------------------------------
+STEP 3: FRONTEND SETUP (new terminal)
+------------------------------------------------------------
+  cd frontend
+  npm install
+  npm run dev
+
+Dashboard at: http://localhost:3000
+
+------------------------------------------------------------
+API ENDPOINTS
+------------------------------------------------------------
+  POST /run-cycle     — Trigger one trading cycle manually
+  GET  /metrics       — Performance metrics (PnL, win rate)
+  GET  /positions     — Current open positions
+  GET  /balance       — Account balance
+  POST /train         — Retrain the ML model immediately
+  GET  /agent-status  — Status of all agents
+
+------------------------------------------------------------
+TRADING CYCLE EXPLANATION
+------------------------------------------------------------
+Each cycle runs automatically (configurable interval):
+  1. Signal Agent   — Computes RSI, EMA, MACD, VWAP signals
+  2. Trend Filter   — Requires 5m confirmation before entries
+  3. Decision Agent — OpenAI GPT or deterministic fallback → action
+  4. Risk Agent     — Validates sizing, leverage, drawdown, EV
+  5. Execution Agent— Places orders on MEXC Futures
+  6. Learning Agent — Records outcome, retrains ML model
+
+------------------------------------------------------------
+LEVERAGE RISK WARNING
+------------------------------------------------------------
+  ⚠  FUTURES TRADING WITH LEVERAGE IS EXTREMELY HIGH RISK ⚠
+
+  - Leverage amplifies BOTH gains AND losses
+  - At 10x leverage, a 10% adverse move = 100% loss
+  - Liquidation can occur rapidly in volatile markets
+  - This system uses 3x–10x leverage by default
+  - ALWAYS start with PAPER_TRADING=true to test
+  - Never trade with funds you cannot afford to lose
+  - The authors accept NO responsibility for losses
+
+------------------------------------------------------------
+PAPER TRADING MODE
+------------------------------------------------------------
+With PAPER_TRADING=true, the system simulates all trades
+without placing real orders. Use this to validate the
+strategy before going live. All metrics and learning still
+function in paper mode.
+
+------------------------------------------------------------
+LEARNING SYSTEM
+------------------------------------------------------------
+- All trades stored in backend/db/trades.db (SQLite)
+- ML model saved to backend/models/model.pkl
+- Model retrains automatically every 50 trades
+- Force retrain: POST /train
+
+------------------------------------------------------------
+STOPPING THE SYSTEM
+------------------------------------------------------------
+  Ctrl+C in each terminal to stop backend and frontend.
+
+============================================================
