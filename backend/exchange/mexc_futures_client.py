@@ -280,6 +280,27 @@ class MexcFuturesClient:
             ticker_data = ticker_data[0] if ticker_data else {}
         return Ticker.from_dict(ticker_data)
 
+    async def get_contract_symbols(self, quote_coin: str = "USDT") -> List[str]:
+        data = await self._request("GET", "/api/v1/contract/detail", signed=False)
+        contracts = data.get("data", [])
+        if not isinstance(contracts, list):
+            return []
+
+        symbols = []
+        for contract in contracts:
+            if not contract.get("apiAllowed", True):
+                continue
+            if contract.get("state") != 0:
+                continue
+            if contract.get("quoteCoin") != quote_coin:
+                continue
+            if contract.get("isHidden"):
+                continue
+            symbol = contract.get("symbol")
+            if symbol:
+                symbols.append(str(symbol).upper())
+        return symbols
+
     async def get_candles(self, symbol: str, interval: str = "Min1", limit: int = 200) -> List[Candle]:
         data = await self._request(
             "GET",

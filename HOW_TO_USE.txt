@@ -18,7 +18,10 @@ Copy backend/.env.example to backend/.env and fill in:
   MEXC_API_KEY=your_mexc_api_key
   MEXC_API_SECRET=your_mexc_api_secret
   TRADING_SYMBOL=BTC_USDT        # Backward-compatible primary symbol
-  TRADING_SYMBOLS=BTC_USDT,ETH_USDT,SOL_USDT,XRP_USDT,BNB_USDT,DOGE_USDT,ADA_USDT,AVAX_USDT,LINK_USDT,DOT_USDT
+  TRADING_SYMBOLS=ALL           # Or a comma-separated list like BTC_USDT,ETH_USDT
+  MAX_SYMBOLS_PER_CYCLE=50      # Set 0 to scan every MEXC USDT futures symbol
+  PAPER_FORCE_TRADES=true       # Paper-only: forces a tiny test trade if no signal passes
+  PAPER_TEST_POSITION_SIZE=0.001
   PAPER_TRADING=true          # Set false for live trading
   MAX_CAPITAL_RISK=0.02       # 2% max risk per trade
   DEFAULT_LEVERAGE=5

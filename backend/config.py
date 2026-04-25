@@ -7,7 +7,10 @@ class Settings(BaseSettings):
     mexc_api_key: str = ""
     mexc_api_secret: str = ""
     trading_symbol: str = "BTC_USDT"
-    trading_symbols: str = "BTC_USDT,ETH_USDT,SOL_USDT,XRP_USDT,BNB_USDT,DOGE_USDT,ADA_USDT,AVAX_USDT,LINK_USDT,DOT_USDT"
+    trading_symbols: str = "ALL"
+    max_symbols_per_cycle: int = 50
+    paper_force_trades: bool = True
+    paper_test_position_size: float = 0.001
     paper_trading: bool = True
     max_capital_risk: float = 0.02
     default_leverage: int = 5
@@ -37,6 +40,8 @@ class Settings(BaseSettings):
     @property
     def symbol_list(self) -> List[str]:
         raw = self.trading_symbols or self.trading_symbol
+        if raw.strip().upper() == "ALL":
+            return ["ALL"]
         symbols = []
         for item in raw.split(","):
             symbol = item.strip().upper()

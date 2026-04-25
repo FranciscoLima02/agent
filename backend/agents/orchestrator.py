@@ -28,9 +28,9 @@ class Orchestrator:
     Schedules cycles and broadcasts state via WebSocket.
     """
 
-    def __init__(self, client: MexcFuturesClient):
+    def __init__(self, client: MexcFuturesClient, symbols: Optional[List[str]] = None):
         self.client = client
-        self.symbols = settings.symbol_list
+        self.symbols = symbols or settings.symbol_list
         self.symbol = self.symbols[0]
         self.running = False
 
@@ -124,8 +124,12 @@ class Orchestrator:
         logger.info(f"=== Cycle #{self.cycle_count}: {', '.join(symbols)} ===")
         await self._broadcast("cycle_start", {"cycle": self.cycle_count, "symbols": symbols})
 
+        scan_symbols = symbols
+        if settings.max_symbols_per_cycle > 0:
+            scan_symbols = symbols[:settings.max_symbols_per_cycle]
+
         results = []
-        for active_symbol in symbols:
+        for active_symbol in scan_symbols:
             if active_symbol not in self.execution_agents:
                 self.execution_agents[active_symbol] = ExecutionAgent(self.client, active_symbol)
                 self.symbol_states[active_symbol] = {
@@ -144,18 +148,105 @@ class Orchestrator:
             results.append(await self._run_symbol_cycle(active_symbol))
 
         executed = [r for r in results if r.get("status") == "executed"]
+        forced_trade = None
+        if (
+            not executed
+            and settings.paper_trading
+            and settings.paper_force_trades
+            and results
+        ):
+            forced_trade = await self._execute_paper_test_trade(results)
+            if forced_trade:
+                results.append(forced_trade)
+                executed.append(forced_trade)
+
         elapsed = time.time() - cycle_start
         logger.info(
-            f"Cycle #{self.cycle_count} scanned {len(results)} symbols "
+            f"Cycle #{self.cycle_count} scanned {len(scan_symbols)} symbols "
             f"in {elapsed:.2f}s; executed {len(executed)}"
         )
         return {
             "status": "completed",
             "cycle": self.cycle_count,
-            "symbols": symbols,
+            "symbols": scan_symbols,
             "results": results,
             "executed": len(executed),
+            "forced_trade": forced_trade,
         }
+
+    async def _execute_paper_test_trade(self, results: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        candidates = []
+        for result in results:
+            symbol = result.get("symbol")
+            state = self.symbol_states.get(symbol or "", {})
+            signal = state.get("signal")
+            features = state.get("features")
+            if not symbol or signal is None or features is None:
+                continue
+            score = max(signal.bullish_score, signal.bearish_score)
+            candidates.append((score, symbol, signal, features))
+
+        if not candidates:
+            return None
+
+        _, symbol, signal, features = max(candidates, key=lambda item: item[0])
+        action = "long" if signal.bullish_score >= signal.bearish_score else "short"
+        price = features.last_price
+        if price <= 0:
+            return None
+
+        if action == "long":
+            tp_price = price * (1 + settings.tp_percent / 100)
+            sl_price = price * (1 - settings.sl_percent / 100)
+        else:
+            tp_price = price * (1 - settings.tp_percent / 100)
+            sl_price = price * (1 + settings.sl_percent / 100)
+
+        self.symbol = symbol
+        self.execution_agent = self.execution_agents[symbol]
+        decision = Decision(
+            action=action,
+            confidence=max(signal.bullish_score, signal.bearish_score),
+            reason="PAPER TEST forced trade: no strategy signal passed; validating execution pipeline",
+        )
+        risk = RiskParameters(
+            approved=True,
+            reason="PAPER TEST forced trade",
+            leverage=settings.default_leverage,
+            position_size=settings.paper_test_position_size,
+            tp_price=tp_price,
+            sl_price=sl_price,
+            entry_price=price,
+            risk_amount=0.0,
+            kelly_fraction=0.0,
+        )
+        exec_result = await self.execution_agent.execute(decision, risk)
+        if not exec_result.success:
+            return {
+                "symbol": symbol,
+                "status": "execution_failed",
+                "error": exec_result.error,
+                "forced": True,
+            }
+
+        trade_id = await self.learning_agent.record_trade(
+            result=exec_result,
+            features=features,
+            confidence=decision.confidence,
+            reason=decision.reason,
+        )
+        trade_event = {
+            **exec_result.to_dict(),
+            "trade_id": trade_id,
+            "signal": signal.signal,
+            "forced": True,
+            "risk": risk.to_dict(),
+        }
+        await self._broadcast("decision", {"symbol": symbol, **decision.to_dict(), "forced": True})
+        await self._broadcast("risk", {"symbol": symbol, **risk.to_dict(), "forced": True})
+        await self._broadcast("trade", trade_event)
+        logger.info("%s: PAPER TEST forced %s trade executed", symbol, action)
+        return {"symbol": symbol, "status": "executed", "trade": trade_event, "forced": True}
 
     async def _run_symbol_cycle(self, symbol: str) -> Dict[str, Any]:
         symbol_start = time.time()

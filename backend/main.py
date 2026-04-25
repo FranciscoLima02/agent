@@ -49,7 +49,21 @@ async def lifespan(app: FastAPI):
         logger.warning("LIVE TRADING MODE — real orders will be placed!")
         client = MexcFuturesClient(settings.mexc_api_key, settings.mexc_api_secret)
 
-    orchestrator = Orchestrator(client)
+    symbols = settings.symbol_list
+    if len(symbols) == 1 and symbols[0] == "ALL":
+        symbols = await client.get_contract_symbols()
+        max_count = settings.max_symbols_per_cycle
+        shown_count = len(symbols) if max_count <= 0 else min(len(symbols), max_count)
+        logger.info(
+            "Loaded %s MEXC USDT futures symbols; scanning %s per cycle",
+            len(symbols),
+            shown_count,
+        )
+        if not symbols:
+            logger.warning("Could not load MEXC futures symbols; falling back to %s", settings.trading_symbol)
+            symbols = [settings.trading_symbol]
+
+    orchestrator = Orchestrator(client, symbols=symbols)
     orchestrator.add_ws_callback(_broadcast_ws)
 
     # Start trading loop in background
@@ -122,11 +136,14 @@ async def websocket_endpoint(ws: WebSocket):
 
 @app.get("/")
 async def root():
+    symbols = orchestrator.symbols if orchestrator else settings.symbol_list
     return {
         "service": "Crypto Futures Trading System",
         "paper_trading": settings.paper_trading,
-        "symbol": settings.symbol_list[0],
-        "symbols": settings.symbol_list,
+        "symbol": symbols[0] if symbols else settings.trading_symbol,
+        "symbols": symbols,
+        "max_symbols_per_cycle": settings.max_symbols_per_cycle,
+        "paper_force_trades": settings.paper_force_trades,
     }
 
 
