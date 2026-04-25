@@ -14,6 +14,13 @@ from config import settings
 
 logger = logging.getLogger(__name__)
 
+OPENAI_KEY_PLACEHOLDERS = {
+    "",
+    "sk-your-openai-key-here",
+    "your-openai-key",
+    "your_openai_key",
+}
+
 SYSTEM_PROMPT = """You are an expert crypto futures micro-scalping trader AI.
 You receive technical signal data and market context, then decide whether to trade.
 
@@ -56,7 +63,7 @@ class DecisionAgent:
     """
 
     def __init__(self):
-        self.client = AsyncOpenAI(api_key=settings.openai_api_key)
+        self.client = AsyncOpenAI(api_key=settings.openai_api_key) if self._has_openai_key() else None
         self.status = "idle"
         self.last_decision: Optional[Decision] = None
 
@@ -83,7 +90,7 @@ class DecisionAgent:
         market_state: Dict[str, Any],
         performance: Dict[str, Any],
     ) -> Decision:
-        if not settings.openai_api_key:
+        if not self._has_openai_key() or self.client is None:
             return self._deterministic_decision(signal, market_state, performance, "OpenAI key not configured")
 
         user_content = json.dumps({
@@ -169,6 +176,10 @@ class DecisionAgent:
             confidence=confidence,
             reason=f"Deterministic strategy gate passed ({fallback_reason})",
         )
+
+    def _has_openai_key(self) -> bool:
+        key = (settings.openai_api_key or "").strip()
+        return bool(key) and key not in OPENAI_KEY_PLACEHOLDERS
 
     def get_status(self) -> Dict[str, Any]:
         return {
