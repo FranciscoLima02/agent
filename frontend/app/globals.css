@@ -5,11 +5,11 @@
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 :root {
-  --bg-primary:   #0a0e1a;
-  --bg-secondary: #0f1629;
-  --bg-card:      #131d35;
-  --bg-card-hover:#172240;
-  --border:       #1e2d4a;
+  --bg-primary:   #0a0a0f;
+  --bg-secondary: #111116;
+  --bg-card:      #09090b;
+  --bg-card-hover:#18181b;
+  --border:       #27272a;
   --text-primary: #e8f0ff;
   --text-secondary: #8ba3cc;
   --text-muted:   #4a6490;
@@ -28,6 +28,14 @@ html, body {
   font-family: 'JetBrains Mono', monospace;
   margin: 0;
   padding: 0;
+}
+
+button, input, select {
+  font: inherit;
+}
+
+select, input[type='date'] {
+  color-scheme: dark;
 }
 
 ::-webkit-scrollbar       { width: 4px; height: 4px; }

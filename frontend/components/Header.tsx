@@ -1,50 +1,85 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Activity, Play, RefreshCw, Brain, AlertTriangle } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Activity, Play, RefreshCw, Brain, AlertTriangle, PauseCircle, Power, Radar, Sparkles } from 'lucide-react';
 import { api } from '@/lib/api';
 
 interface Props {
   connected: boolean;
   paperTrading: boolean;
-  symbol: string;
+  displaySymbol: string;
+  cycleSymbol: string;
   cycleCount: number;
+  agentRunning: boolean;
   onCycleRun: () => void;
 }
 
-export default function Header({ connected, paperTrading, symbol, cycleCount, onCycleRun }: Props) {
+export default function Header({ connected, paperTrading, displaySymbol, cycleSymbol, cycleCount, agentRunning, onCycleRun }: Props) {
   const [runningCycle, setRunningCycle] = useState(false);
   const [training, setTraining] = useState(false);
-  const [msg, setMsg] = useState('');
+  const [togglingAgent, setTogglingAgent] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'warn' | 'error' } | null>(null);
+  const noticeTimer = useRef<number | null>(null);
+
+  const showNotice = (text: string, tone: 'ok' | 'warn' | 'error' = 'ok') => {
+    if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+    setNotice({ text, tone });
+    noticeTimer.current = window.setTimeout(() => setNotice(null), 5000);
+  };
 
   const handleRunCycle = async () => {
     setRunningCycle(true);
-    setMsg('');
+    setNotice({ text: 'Scanning all markets...', tone: 'warn' });
     try {
-      const res = await api.runCycle();
-      setMsg(`Cycle done: ${res.status}`);
+      const res = await api.runCycle(cycleSymbol);
+      showNotice(
+        res.status === 'busy'
+          ? 'Scan already running'
+          : `Scan finished: ${res.status}`,
+        res.status === 'busy' ? 'warn' : 'ok',
+      );
       onCycleRun();
     } catch (e: any) {
-      setMsg(`Error: ${e.message}`);
+      showNotice(`Scan failed: ${e.message}`, 'error');
     } finally {
       setRunningCycle(false);
-      setTimeout(() => setMsg(''), 4000);
     }
   };
 
   const handleTrain = async () => {
     setTraining(true);
-    setMsg('');
+    setNotice({ text: 'Updating learning memory...', tone: 'warn' });
     try {
       const res = await api.train();
-      setMsg(res.message ?? 'Done');
+      showNotice(res.message ?? 'Learning updated', 'ok');
+      onCycleRun();
     } catch (e: any) {
-      setMsg(`Error: ${e.message}`);
+      showNotice(`Learning failed: ${e.message}`, 'error');
     } finally {
       setTraining(false);
-      setTimeout(() => setMsg(''), 4000);
     }
   };
+
+  const handleToggleAgent = async () => {
+    setTogglingAgent(true);
+    setNotice({ text: agentRunning ? 'Stopping agent...' : 'Starting agent...', tone: 'warn' });
+    try {
+      const res = agentRunning ? await api.stopAgent() : await api.startAgent();
+      showNotice(res.message ?? (res.running ? 'Agent started' : 'Agent stopped'), 'ok');
+      onCycleRun();
+    } catch (e: any) {
+      showNotice(`Agent action failed: ${e.message}`, 'error');
+    } finally {
+      setTogglingAgent(false);
+    }
+  };
+
+  const noticeClass =
+    notice?.tone === 'error'
+      ? 'badge-red'
+      : notice?.tone === 'warn'
+        ? 'badge-yellow'
+        : 'badge-green';
 
   return (
     <header
@@ -64,7 +99,7 @@ export default function Header({ connected, paperTrading, symbol, cycleCount, on
       </div>
 
       {/* Symbol */}
-      <span className="badge-blue text-xs px-2 py-1 rounded font-mono">{symbol}</span>
+      <span className="badge-blue text-xs px-2 py-1 rounded font-mono">{displaySymbol}</span>
 
       {/* Mode */}
       {paperTrading ? (
@@ -87,40 +122,96 @@ export default function Header({ connected, paperTrading, symbol, cycleCount, on
         </span>
       )}
 
-      <div className="ml-auto flex items-center gap-2">
-        {msg && (
-          <span className="text-[11px] text-[var(--yellow)] animate-slide-in hidden md:block">
-            {msg}
+      <div className="ml-auto flex min-w-0 items-center gap-2">
+        {notice && (
+          <span className={`max-w-[260px] truncate rounded-full px-3 py-1 text-[11px] animate-slide-in hidden md:block ${noticeClass}`}>
+            {notice.text}
           </span>
         )}
 
         <button
-          onClick={handleTrain}
-          disabled={training}
-          className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg font-medium transition-all disabled:opacity-50"
+          onClick={handleToggleAgent}
+          disabled={togglingAgent}
+          title={agentRunning ? 'Stop automatic Kronos cycles' : 'Start automatic Kronos cycles'}
+          className="flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition-all disabled:opacity-50"
           style={{
-            background: 'rgba(168,85,247,0.15)',
-            border: '1px solid rgba(168,85,247,0.3)',
-            color: '#a855f7',
+            background: agentRunning ? 'rgba(255,68,102,0.15)' : 'rgba(0,224,106,0.15)',
+            border: agentRunning ? '1px solid rgba(255,68,102,0.3)' : '1px solid rgba(0,224,106,0.3)',
+            color: agentRunning ? 'var(--red)' : 'var(--green)',
           }}
         >
-          {training ? <RefreshCw size={12} className="animate-spin" /> : <Brain size={12} />}
-          <span className="hidden sm:block">Retrain</span>
+          {togglingAgent ? (
+            <RefreshCw size={12} className="animate-spin" />
+          ) : agentRunning ? (
+            <PauseCircle size={12} />
+          ) : (
+            <Power size={12} />
+          )}
+          <span className="hidden sm:block">{agentRunning ? 'Stop Agent' : 'Start Agent'}</span>
         </button>
 
-        <button
-          onClick={handleRunCycle}
-          disabled={runningCycle}
-          className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg font-medium transition-all disabled:opacity-50"
+        <div
+          className="hidden items-center overflow-hidden rounded-lg border md:flex"
           style={{
-            background: 'rgba(0,224,106,0.15)',
-            border: '1px solid rgba(0,224,106,0.3)',
-            color: 'var(--green)',
+            background: 'rgba(15,22,41,0.72)',
+            borderColor: 'var(--border)',
           }}
         >
-          {runningCycle ? <RefreshCw size={12} className="animate-spin" /> : <Play size={12} />}
-          <span className="hidden sm:block">Run Cycle</span>
-        </button>
+          <button
+            onClick={handleRunCycle}
+            disabled={runningCycle}
+            title="Run one immediate global Kronos scan across all loaded markets"
+            className="flex h-9 items-center gap-2 border-r px-3 text-xs font-semibold transition-all disabled:opacity-50"
+            style={{
+              borderColor: 'var(--border)',
+              color: 'var(--green)',
+            }}
+          >
+            {runningCycle ? <RefreshCw size={13} className="animate-spin" /> : <Radar size={13} />}
+            <span>{runningCycle ? 'Scanning' : 'Scan all'}</span>
+          </button>
+
+          <button
+            onClick={handleTrain}
+            disabled={training}
+            title="Refresh the local learning layer from closed paper trades"
+            className="flex h-9 items-center gap-2 px-3 text-xs font-semibold transition-all disabled:opacity-50"
+            style={{ color: 'var(--purple)' }}
+          >
+            {training ? <RefreshCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
+            <span>{training ? 'Learning' : 'Learn'}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1 md:hidden">
+          <button
+            onClick={handleRunCycle}
+            disabled={runningCycle}
+            title="Scan all markets"
+            className="flex h-9 w-9 items-center justify-center rounded-lg font-medium transition-all disabled:opacity-50"
+            style={{
+              background: 'rgba(0,224,106,0.15)',
+              border: '1px solid rgba(0,224,106,0.3)',
+              color: 'var(--green)',
+            }}
+          >
+            {runningCycle ? <RefreshCw size={14} className="animate-spin" /> : <Play size={14} />}
+          </button>
+
+          <button
+            onClick={handleTrain}
+            disabled={training}
+            title="Update learning memory"
+            className="flex h-9 w-9 items-center justify-center rounded-lg font-medium transition-all disabled:opacity-50"
+            style={{
+              background: 'rgba(168,85,247,0.15)',
+              border: '1px solid rgba(168,85,247,0.3)',
+              color: 'var(--purple)',
+            }}
+          >
+            {training ? <RefreshCw size={14} className="animate-spin" /> : <Brain size={14} />}
+          </button>
+        </div>
       </div>
     </header>
   );

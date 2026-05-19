@@ -8,12 +8,18 @@ export type WsMessage = {
   ts: number;
 };
 
+export type WsStatus = 'live' | 'syncing' | 'reconnecting';
+
+const DISCONNECT_GRACE_MS = 4_000;
+
 export function useWebSocket(url: string) {
   const [connected, setConnected] = useState(false);
+  const [status, setStatus] = useState<WsStatus>('syncing');
   const [lastMessage, setLastMessage] = useState<WsMessage | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout>>();
   const shouldReconnect = useRef(true);
+  const reconnectVisualTimer = useRef<ReturnType<typeof setTimeout>>();
 
   const connect = useCallback(() => {
     if (
@@ -34,7 +40,9 @@ export function useWebSocket(url: string) {
           ws.close(1000, 'stale socket');
           return;
         }
+        clearTimeout(reconnectVisualTimer.current);
         setConnected(true);
+        setStatus('live');
         // Keepalive ping
         const ping = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) ws.send('ping');
@@ -55,6 +63,11 @@ export function useWebSocket(url: string) {
 
         setConnected(false);
         wsRef.current = null;
+        setStatus('syncing');
+        clearTimeout(reconnectVisualTimer.current);
+        reconnectVisualTimer.current = setTimeout(() => {
+          setStatus((current) => (current === 'live' ? current : 'reconnecting'));
+        }, DISCONNECT_GRACE_MS);
         if (shouldReconnect.current) {
           reconnectTimer.current = setTimeout(connect, 3000);
         }
@@ -74,6 +87,7 @@ export function useWebSocket(url: string) {
       shouldReconnect.current = false;
       clearTimeout(initialConnectTimer);
       clearTimeout(reconnectTimer.current);
+      clearTimeout(reconnectVisualTimer.current);
       const ws = wsRef.current;
       wsRef.current = null;
       if (!ws) return;
@@ -94,5 +108,5 @@ export function useWebSocket(url: string) {
     };
   }, [connect]);
 
-  return { connected, lastMessage };
+  return { connected, status, lastMessage };
 }

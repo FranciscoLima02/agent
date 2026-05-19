@@ -3,6 +3,7 @@ feature_engineering.py — Computes technical indicators used by the Signal Agen
 """
 
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -42,6 +43,7 @@ class SignalFeatures:
     volume_sma: float = 0.0
     volume_spike: bool = False
     volume_ratio: float = 1.0
+    volume_ratio_source: str = "last"
 
     # Volatility
     atr: float = 0.0
@@ -72,6 +74,7 @@ class SignalFeatures:
             "vwap": round(self.vwap, 4),
             "price_above_vwap": self.price_above_vwap,
             "volume_ratio": round(self.volume_ratio, 3),
+            "volume_ratio_source": self.volume_ratio_source,
             "volume_spike": self.volume_spike,
             "atr": round(self.atr, 4),
             "atr_pct": round(self.atr_pct, 4),
@@ -152,8 +155,13 @@ def compute_features(df: pd.DataFrame) -> Optional[SignalFeatures]:
         price_above_vwap = last_price > vwap
 
         # ── Volume ─────────────────────────────────────────────────────────
-        vol_sma = float(volume.rolling(20).mean().iloc[-1])
-        cur_vol = float(volume.iloc[-1])
+        # Exchange kline endpoints often include the still-forming candle.
+        # Its volume can be near zero and would falsely trigger "micro volume"
+        # gates, so use the last closed candle when the latest candle is young.
+        volume_index, volume_source = _select_volume_reference_index(df)
+        volume_window = volume.iloc[: volume_index + 1].tail(20)
+        vol_sma = float(volume_window.mean())
+        cur_vol = float(volume.iloc[volume_index])
         volume_ratio = cur_vol / vol_sma if vol_sma > 0 else 1.0
         volume_spike = volume_ratio > 2.0
 
@@ -189,6 +197,7 @@ def compute_features(df: pd.DataFrame) -> Optional[SignalFeatures]:
             volume_sma=vol_sma,
             volume_spike=volume_spike,
             volume_ratio=volume_ratio,
+            volume_ratio_source=volume_source,
             atr=atr,
             atr_pct=atr_pct,
             bb_width=bb_width_pct,
@@ -200,3 +209,24 @@ def compute_features(df: pd.DataFrame) -> Optional[SignalFeatures]:
     except Exception as exc:
         logger.error(f"Feature computation error: {exc}", exc_info=True)
         return None
+
+
+def _select_volume_reference_index(df: pd.DataFrame) -> tuple[int, str]:
+    if len(df) < 22 or "timestamp" not in df.columns:
+        return len(df) - 1, "last"
+
+    timestamps = pd.to_numeric(df["timestamp"], errors="coerce").dropna()
+    if len(timestamps) < 3:
+        return len(df) - 1, "last"
+
+    interval = float(timestamps.diff().dropna().tail(10).median())
+    last_ts = float(timestamps.iloc[-1])
+    if interval <= 0:
+        return len(df) - 1, "last"
+
+    # MEXC timestamps are seconds for this endpoint.
+    now = time.time()
+    age = now - last_ts
+    if 0 <= age < interval * 0.85:
+        return len(df) - 2, "last_closed"
+    return len(df) - 1, "last"

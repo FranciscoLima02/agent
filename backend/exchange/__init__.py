@@ -12,6 +12,7 @@ from .mexc_futures_client import (
     OpenType,
     PositionSide,
 )
+from .mexc_ws_feed import MexcWsFeed
 
 __all__ = [
     "MexcFuturesClient",
@@ -26,4 +27,5 @@ __all__ = [
     "OrderType",
     "OpenType",
     "PositionSide",
+    "MexcWsFeed",
 ]

@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { Globe, TrendingUp, TrendingDown, Wifi, WifiOff } from 'lucide-react';
+import { Globe, TrendingUp, TrendingDown, Wifi, WifiOff, Route } from 'lucide-react';
 import { fmtPrice, fmtTime } from '@/lib/utils';
 
 interface Signal {
@@ -24,6 +24,15 @@ interface MarketState {
 interface Props {
   market: MarketState | null;
   signal: Signal | null;
+  strategy?: {
+    strategy: string;
+    confidence: number;
+    reason: string;
+    params?: Record<string, any>;
+    scores?: Record<string, number>;
+    regime?: Record<string, number>;
+    dry_run?: boolean;
+  } | null;
   priceHistory: { timestamp: number; price: number }[];
   connected: boolean;
 }
@@ -52,7 +61,7 @@ function SignalBar({ label, value, color }: { label: string; value: number; colo
   );
 }
 
-export default function MarketDataPanel({ market, signal, priceHistory, connected }: Props) {
+export default function MarketDataPanel({ market, signal, strategy, priceHistory, connected }: Props) {
   const change = market?.change_24h ?? 0;
   const isUp = change >= 0;
 
@@ -126,6 +135,56 @@ export default function MarketDataPanel({ market, signal, priceHistory, connecte
       )}
 
       {/* Signal */}
+      {strategy && (
+        <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Route size={13} className="text-[var(--purple)]" />
+              <p className="text-[10px] text-[var(--text-muted)] uppercase tracking-wider">
+                Strategy Regime
+              </p>
+            </div>
+            <div className="flex items-center gap-1">
+              {strategy.dry_run && (
+                <span className="badge-yellow rounded px-1.5 py-0.5 text-[9px]">DRY</span>
+              )}
+              <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                strategy.strategy === 'cash' ? 'badge-yellow' :
+                strategy.strategy === 'momentum' ? 'badge-green' :
+                strategy.strategy === 'funding_arb' ? 'badge-purple' : 'badge-blue'
+              }`}>
+                {strategy.strategy.toUpperCase()}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-center">
+            {(['momentum', 'grid', 'funding_arb'] as const).map((key) => (
+              <div key={key} className="rounded border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1.5">
+                <p className="text-[9px] uppercase text-[var(--text-muted)]">
+                  {key.replace('_', ' ')}
+                </p>
+                <p className="mt-0.5 font-mono text-[11px] text-[var(--text-primary)]">
+                  {strategy.scores?.[key] ?? 0}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <p className="text-[10px] text-[var(--text-muted)]">
+            {strategy.reason}
+          </p>
+
+          {strategy.regime && (
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[var(--text-muted)]">
+              <span>ADX <span className="font-mono text-[var(--text-primary)]">{strategy.regime.adx_14?.toFixed?.(1) ?? '—'}</span></span>
+              <span>ATR <span className="font-mono text-[var(--text-primary)]">{((strategy.regime.atr_pct ?? 0) * 100).toFixed(2)}%</span></span>
+              <span>Vol <span className="font-mono text-[var(--text-primary)]">{strategy.regime.volume_surge?.toFixed?.(2) ?? '—'}x</span></span>
+            </div>
+          )}
+        </div>
+      )}
+
       {signal && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
